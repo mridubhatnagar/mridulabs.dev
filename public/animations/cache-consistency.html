@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cache Consistency Animation</title>
+<style>
+  :root {
+    --bg: #ECF2F7; --card: #DFE9F1; --teal: #0E9C8C; --indigo: #6366F1;
+    --dark: #111827; --muted: #546274; --red: #DC2626; --amber: #D97706;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--dark);
+    font-family: Arial, Helvetica, sans-serif; }
+  #app { max-width: 1280px; margin: 0 auto; padding: 24px 16px 16px; min-height: 100%;
+    display: flex; flex-direction: column; }
+  .eyebrow { color: var(--teal); font-weight: 700; font-size: 16px; letter-spacing: .02em; }
+  h1 { margin: 6px 0 8px; font-size: 38px; line-height: 1.15; }
+  .sub { color: var(--muted); font-size: 20px; line-height: 1.4; min-height: 56px; max-width: 1000px; }
+  canvas { width: 100%; height: auto; display: block; margin-top: 8px; }
+  .bar { display: flex; align-items: center; gap: 16px; margin-top: 12px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 700; font-size: 16px; padding: 10px 18px; border-radius: 10px;
+    border: 0; background: var(--card); color: var(--dark); cursor: pointer; }
+  button.primary { background: var(--teal); color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  .dots { display: flex; gap: 8px; }
+  .dots i { width: 12px; height: 12px; border-radius: 50%; background: var(--card); display: block; }
+  .dots i.on { background: var(--teal); }
+  .grow { flex: 1; }
+  .note { color: var(--muted); font-size: 14px; }
+  .slider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 15px; }
+  input[type=range] { width: 180px; accent-color: var(--indigo); }
+  #app.titlemode { justify-content: center; padding-bottom: 12vh; }
+  #app.titlemode h1 { font-size: 72px; }
+  #app.titlemode .sub { font-size: 24px; }
+  #app.titlemode canvas { display: none; }
+  [hidden] { display: none !important; }
+  #take { margin-top: 20px; }
+  #take .row { display: grid; grid-template-columns: 1.1fr 1.5fr 1.7fr; gap: 24px; align-items: center;
+    padding: 20px 24px; margin-top: 12px; background: var(--card); border-radius: 14px; font-size: 20px; line-height: 1.35; }
+  #take .row.head { background: transparent; padding: 0 24px; margin-top: 0; color: var(--teal);
+    font-size: 14px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  #take .row span:nth-child(1), #take .row span:nth-child(3) { font-weight: 700; }
+  #take .row.head span { font-weight: 700; }
+  #take .row:not(.head) span:nth-child(2) { color: var(--muted); }
+  #take .rule { margin-top: 20px; padding: 0 24px; font-size: 22px; line-height: 1.4; font-weight: 700; }
+  #app.takemode canvas { display: none; }
+  @media (max-width: 640px) { #take .row { grid-template-columns: 1fr; gap: 6px; font-size: 17px; } #take .row.head { display: none; } }
+  @media (max-width: 640px) { h1 { font-size: 28px; } .sub { font-size: 17px; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="eyebrow" id="eyebrow"></div>
+  <h1 id="title"></h1>
+  <div class="sub" id="sub"></div>
+  <canvas id="c" width="1200" height="460"></canvas>
+  <div id="take" hidden>
+    <div class="row head"><span>Fix</span><span>What it does</span><span>Trade-off</span></div>
+    <div class="row"><span>Delete on write</span><span>Clears the copy on the instance that took the write</span><span>The other instances stay stale</span></div>
+    <div class="row"><span>Broadcast the delete</span><span>Every instance drops its own copy</span><span>A message can be lost</span></div>
+    <div class="row"><span>Short TTL</span><span>Stale copies expire on their own timer</span><span>More database reads, and the staleness is limited, not removed</span></div>
+    <div class="rule">How stale can this data be? A few seconds is fine: use a TTL. It must be fresh: broadcast the delete, and keep the TTL as a backstop.</div>
+  </div>
+  <div class="bar">
+    <button id="prev">&larr; Back</button>
+    <button id="next" class="primary">Next &rarr;</button>
+    <div class="dots" id="dots"></div>
+    <div class="slider" id="sliderBox">
+      <label for="ttl">Cache lifetime (TTL)</label>
+      <input type="range" id="ttl" min="2" max="8" step="1" value="5">
+      <span id="ttlVal">5 s</span>
+    </div>
+    <div class="grow"></div>
+    <div class="note">Illustration, not a measurement. Example prices.</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var COL = { teal: "#0E9C8C", indigo: "#6366F1", dark: "#111827", muted: "#546274",
+              card: "#DFE9F1", bg: "#ECF2F7", red: "#DC2626", amber: "#D97706", white: "#FFFFFF" };
+  var V1 = 999, V2 = 799;                       // example prices
+  var REQ = 0.8, DBLEG = 0.6, PUB1 = 0.4, PUB2 = 0.5, INF = 1e9;
+  var NAMES = ["A", "B", "C"];
+  var LW = 1200, LH = 460;
+  var CLIENT = { x: 20, y: 165, w: 120, h: 130 };
+  var NG = { x: 180, y: 185, w: 100, h: 90 };
+  var DB = { x: 880, y: 150, w: 300, h: 160 };
+
+  // ---- event scripts ------------------------------------------------------
+  function fills(n) {
+    var out = [];
+    for (var i = 0; i < n; i++) out.push({ k: "fill", t: 0, inst: i, v: V1 });
+    return out;
+  }
+  function reads(from, step, until, n) {
+    var out = [];
+    for (var k = 0; from + step * k <= until; k++) out.push({ k: "read", t: from + step * k, inst: k % n });
+    return out;
+  }
+  function write(t, inst) { return { k: "write", t: t, inst: inst, v: V2 }; }
+  function publish(t, from, lost) { return { k: "publish", t: t, from: from, lost: lost || [] }; }
+
+  var SCENES = [
+    { kind: "title", eye: "Caching", title: "Cache Consistency",
+      sub: "A copy of the data in each app instance is fast. But the copies can disagree." },
+    { kind: "sim", n: 1, cycle: 9, eye: "One instance", title: "One copy, no disagreement",
+      sub: "The app keeps a copy of the price in its own memory. On a write it updates the database and deletes its copy, so the next read fetches the fresh price.",
+      build: function () { return fills(1).concat(reads(0.4, 2.0, 6.4, 1), [write(2.4, 0)]); } },
+    { kind: "sim", n: 3, cycle: 7.5, eye: "Several instances", title: "Now there are three copies",
+      sub: "Add more app instances behind a load balancer, and each keeps its own copy. While nothing changes, they all agree.",
+      build: function () { return fills(3).concat(reads(0.3, 0.8, 6.3, 3)); } },
+    { kind: "sim", n: 3, cycle: 12, eye: "The problem", title: "A write reaches one copy",
+      sub: "The write lands on one instance, B. It deletes its own copy, but A and C never hear about it. Which price a customer sees depends on which instance answers.",
+      build: function () { return fills(3).concat(reads(0.3, 0.8, 9.9, 3), [write(2.6, 1)]); } },
+    { kind: "sim", n: 3, cycle: 10, channel: true, eye: "The fix: broadcast", title: "Tell every instance",
+      sub: "The instance that took the write publishes a message. Every instance drops its own copy, and the next read fetches the fresh price.",
+      build: function () { return fills(3).concat(reads(0.3, 0.8, 8.7, 3), [write(0.6, 1), publish(1.6, 1, [])]); } },
+    { kind: "sim", n: 3, channel: true, ttlScene: true, eye: "The backstop", title: "Expire on a timer",
+      sub: "A message can be lost: this channel is fire and forget. Each copy also expires on its own, so a missed message leaves it stale only for a limited time.",
+      build: function (cycle) { return fills(3).concat(reads(0.3, 0.8, cycle - 1.6, 3), [write(0.8, 1), publish(1.8, 1, [2])]); } },
+    { kind: "window", eye: "Two kinds of data", title: "Compare the stale window with what the data can tolerate",
+      sub: "Staleness is a window that starts when the data changes. Whether it is a problem depends on the data." },
+    { kind: "take", eye: "Takeaway", title: "How stale can this data be?",
+      sub: "Pick the fix that matches the answer." }
+  ];
+
+  // ---- layout helpers -----------------------------------------------------
+  function yc(i, n) { return n === 1 ? 230 : 8 + 150 * i + 63; }
+  function box(i, n) { return n === 1 ? { x: 340, y: 150, w: 320, h: 160 } : { x: 340, y: 8 + 150 * i, w: 320, h: 126 }; }
+  function reqPath(i, n) {
+    return n === 1 ? [[140, 230], [340, 230]] : [[140, 230], [180, 230], [280, 230], [340, yc(i, n)]];
+  }
+  function along(pts, p) {
+    var segs = [], total = 0, k;
+    for (k = 1; k < pts.length; k++) {
+      var l = Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+      segs.push(l); total += l;
+    }
+    var d = Math.max(0, Math.min(1, p)) * total;
+    for (k = 0; k < segs.length; k++) {
+      if (d <= segs[k] || k === segs.length - 1) {
+        var f = segs[k] ? Math.min(1, d / segs[k]) : 0;
+        return [pts[k][0] + (pts[k + 1][0] - pts[k][0]) * f, pts[k][1] + (pts[k + 1][1] - pts[k][1]) * f];
+      }
+      d -= segs[k];
+    }
+    return pts[0];
+  }
+
+  // ---- state replay: the picture is a pure function of time ---------------
+  function replay(ev, n, c, ttl) {
+    var db = V1, cache = [], answers = {}, list = [], misses = 0, eff = [], i, q;
+    for (i = 0; i < n; i++) cache.push({ v: null, f: -INF });
+    ev.forEach(function (e, idx) {
+      if (e.k === "fill") eff.push({ t: e.t, k: "fill", e: e, idx: idx });
+      else if (e.k === "read" || e.k === "write") eff.push({ t: e.t + REQ, k: e.k, e: e, idx: idx });
+      else if (e.k === "publish") {
+        for (var j = 0; j < n; j++) {
+          if (j !== e.from) eff.push({ t: e.t + PUB1 + PUB2, k: "drop", j: j, lost: e.lost.indexOf(j) >= 0, idx: idx });
+        }
+      }
+    });
+    eff.sort(function (a, b) { return a.t - b.t; });
+    function expire(t) {
+      if (ttl >= INF) return;
+      cache.forEach(function (x) { if (x.v !== null && x.f + ttl <= t) x.v = null; });
+    }
+    for (q = 0; q < eff.length; q++) {
+      var x = eff[q];
+      if (x.t > c) break;
+      expire(x.t);
+      if (x.k === "fill") { cache[x.e.inst].v = x.e.v; cache[x.e.inst].f = x.t; }
+      else if (x.k === "write") { db = x.e.v; cache[x.e.inst].v = null; }
+      else if (x.k === "drop") { if (!x.lost) cache[x.j].v = null; }
+      else if (x.k === "read") {
+        var cc = cache[x.e.inst], a;
+        if (cc.v === null) {
+          cc.v = db; cc.f = x.t; misses++;
+          a = { inst: x.e.inst, v: db, t: x.t, miss: true, fresh: true };
+        } else {
+          a = { inst: x.e.inst, v: cc.v, t: x.t, miss: false, fresh: cc.v === db };
+        }
+        answers[x.idx] = a; list.push(a);
+      }
+    }
+    expire(c);
+    return { db: db, cache: cache, answers: answers, list: list, misses: misses };
+  }
+
+  function dotsAt(ev, n, c, st) {
+    var out = [];
+    function put(pos, color, ring) { out.push({ x: pos[0], y: pos[1], color: color, ring: ring }); }
+    ev.forEach(function (e, idx) {
+      var ta = e.t + REQ, p, j;
+      if (e.k === "read") {
+        if (c >= e.t && c < ta) put(along(reqPath(e.inst, n), (c - e.t) / REQ), COL.muted, false);
+        var a = st.answers[idx];
+        if (a && a.miss && c >= ta && c < ta + DBLEG) {
+          p = (c - ta) / DBLEG; p = p < 0.5 ? p * 2 : 2 - p * 2;
+          put(along([[660, yc(e.inst, n)], [DB.x, 230]], p), COL.muted, false);
+        }
+      } else if (e.k === "write") {
+        if (c >= e.t && c < ta) put(along(reqPath(e.inst, n), (c - e.t) / REQ), COL.white, true);
+        if (c >= ta && c < ta + 0.5) put(along([[660, yc(e.inst, n)], [DB.x, 230]], (c - ta) / 0.5), COL.white, true);
+      } else if (e.k === "publish") {
+        var y0 = yc(e.from, n);
+        if (c >= e.t && c < e.t + PUB1) put(along([[660, y0], [698, y0]], (c - e.t) / PUB1), COL.indigo, true);
+        else if (c >= e.t + PUB1 && c < e.t + PUB1 + PUB2) {
+          for (j = 0; j < n; j++) {
+            if (j === e.from) continue;
+            var end = e.lost.indexOf(j) >= 0 ? 676 : 662;
+            put(along([[698, y0], [698, yc(j, n)], [end, yc(j, n)]], (c - e.t - PUB1) / PUB2), COL.indigo, true);
+          }
+        }
+      }
+    });
+    return out;
+  }
+
+  // ---- state ----------------------------------------------------------------
+  var canvas = document.getElementById("c");
+  var ctx = canvas.getContext("2d");
+  var dpr = Math.max(1, window.devicePixelRatio || 1);
+  canvas.width = LW * dpr; canvas.height = LH * dpr;
+  ctx.scale(dpr, dpr);
+
+  var scene = 0, T = 0, sceneStart = 0, last = performance.now(), ttlVal = 5;
+  var cur = null;   // { ev, cycle, ttl } for the current sim scene
+
+  function buildCur() {
+    var sc = SCENES[scene];
+    if (sc.kind !== "sim") { cur = null; return; }
+    var ttl = sc.ttlScene ? ttlVal : INF;
+    var cycle = sc.ttlScene ? Math.max(11, ttlVal + 6) : sc.cycle;
+    cur = { ev: sc.build(cycle), cycle: cycle, ttl: ttl };
+  }
+
+  function setScene(p, offset) {
+    scene = Math.max(0, Math.min(SCENES.length - 1, p));
+    var sc = SCENES[scene];
+    sceneStart = T - (offset || 0) * 1000;
+    buildCur();
+    document.getElementById("eyebrow").textContent = sc.eye;
+    document.getElementById("title").textContent = sc.title;
+    document.getElementById("sub").textContent = sc.sub;
+    document.getElementById("prev").disabled = scene === 0;
+    document.getElementById("next").disabled = scene === SCENES.length - 1;
+    document.getElementById("sliderBox").style.visibility = sc.ttlScene ? "visible" : "hidden";
+    document.getElementById("app").className = sc.kind === "title" ? "titlemode" : (sc.kind === "take" ? "takemode" : "");
+    document.getElementById("take").hidden = sc.kind !== "take";
+    var d = document.getElementById("dots");
+    d.innerHTML = "";
+    SCENES.forEach(function (_, i) {
+      var e = document.createElement("i");
+      if (i <= scene) e.className = "on";
+      d.appendChild(e);
+    });
+  }
+
+  // ---- drawing --------------------------------------------------------------
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function text(s, x, y, size, bold, color, align) {
+    ctx.font = (bold ? "bold " : "") + size + "px Arial, Helvetica, sans-serif";
+    ctx.fillStyle = color; ctx.textAlign = align || "left"; ctx.textBaseline = "alphabetic";
+    ctx.fillText(s, x, y);
+  }
+  function dashed(x0, y0, x1, y1, color) {
+    ctx.strokeStyle = color || "rgba(84,98,116,0.35)"; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function banner(st, c) {
+    var sc = SCENES[scene];
+    var stale = st.cache.filter(function (x) { return x.v !== null && x.v !== st.db; }).length;
+    if (scene === 1) {
+      if (c < 2.4) return ["Read: answered from the copy in memory", COL.dark];
+      if (c < 3.2) return ["Write: the price changes (example values)", COL.dark];
+      if (c < 4.4) return ["The database is updated and the copy is deleted", COL.dark];
+      if (c < 6.0) return ["Next read: a miss, so fetch the fresh price and refill", COL.dark];
+      return ["One copy, so everyone agrees", COL.teal];
+    }
+    if (scene === 2) return ["All copies agree", COL.teal];
+    if (scene === 3) {
+      return stale > 0 ? ["Same product, different answers", COL.red] : ["All copies agree", COL.teal];
+    }
+    if (scene === 4) {
+      if (stale > 0) return ["Stale for a moment, until the message arrives", COL.amber];
+      return c > 2.6 ? ["All copies agree again", COL.teal] : ["All copies agree", COL.teal];
+    }
+    if (stale > 0) {
+      return c > 2.8 ? ["C missed the message and is still stale", COL.red] : ["Stale for a moment", COL.amber];
+    }
+    return c > 3 ? ["The timer expired the stale copy: all agree", COL.teal] : ["All copies agree", COL.teal];
+  }
+
+  function drawSim(now) {
+    var sc = SCENES[scene], n = sc.n, i;
+    var c = ((now - sceneStart) / 1000) % cur.cycle;
+    var st = replay(cur.ev, n, c, cur.ttl);
+    var finiteTtl = cur.ttl < INF;
+
+    // links
+    if (n === 1) dashed(140, 230, 340, 230);
+    else {
+      dashed(140, 230, 180, 230);
+      for (i = 0; i < n; i++) dashed(280, 230, 340, yc(i, n));
+    }
+    for (i = 0; i < n; i++) dashed(660, yc(i, n), DB.x, 230);
+
+    // customers
+    rr(CLIENT.x, CLIENT.y, CLIENT.w, CLIENT.h, 16); ctx.fillStyle = COL.card; ctx.fill();
+    text("Customers", CLIENT.x + CLIENT.w / 2, CLIENT.y + 72, 20, true, COL.dark, "center");
+
+    // load balancer
+    if (n > 1) {
+      rr(NG.x, NG.y, NG.w, NG.h, 14); ctx.fillStyle = COL.card; ctx.fill();
+      text("nginx", NG.x + NG.w / 2, NG.y + 44, 18, true, COL.dark, "center");
+      text("round-robin", NG.x + NG.w / 2, NG.y + 66, 12, false, COL.muted, "center");
+    }
+
+    // database
+    rr(DB.x, DB.y, DB.w, DB.h, 16); ctx.fillStyle = COL.card; ctx.fill();
+    text("Database", DB.x + 16, DB.y + 32, 20, true, COL.dark);
+    rr(DB.x + 16, DB.y + 46, 190, 34, 8); ctx.fillStyle = COL.indigo; ctx.fill();
+    text("price " + st.db, DB.x + 111, DB.y + 69, 16, true, COL.white, "center");
+    text("the source of truth", DB.x + 16, DB.y + 104, 12, false, COL.muted);
+    if (sc.ttlScene) {
+      text("refill reads: " + st.misses, DB.x + 16, DB.y + DB.h - 16, 16, true, COL.dark);
+    }
+
+    // instances
+    for (i = 0; i < n; i++) {
+      var b = box(i, n), cc = st.cache[i];
+      var stale = cc.v !== null && cc.v !== st.db;
+      rr(b.x, b.y, b.w, b.h, 16); ctx.fillStyle = COL.card; ctx.fill();
+      text(n === 1 ? "App instance" : "Instance " + NAMES[i], b.x + 16, b.y + 30, 20, true, COL.dark);
+      rr(b.x + 16, b.y + 46, 150, 34, 8);
+      if (cc.v === null) {
+        ctx.fillStyle = COL.white; ctx.fill();
+        ctx.setLineDash([5, 4]); ctx.lineWidth = 2; ctx.strokeStyle = COL.muted; ctx.stroke(); ctx.setLineDash([]);
+        text("empty", b.x + 91, b.y + 69, 16, false, COL.muted, "center");
+        text("will refill", b.x + b.w - 16, b.y + 70, 16, true, COL.muted, "right");
+      } else {
+        ctx.fillStyle = stale ? COL.amber : COL.teal; ctx.fill();
+        text("price " + cc.v, b.x + 91, b.y + 69, 16, true, COL.white, "center");
+        text(stale ? "old" : "current", b.x + b.w - 16, b.y + 70, 18, true, stale ? COL.amber : COL.teal, "right");
+      }
+      if (finiteTtl && cc.v !== null) {
+        var rem = Math.max(0, Math.min(1, 1 - (c - cc.f) / cur.ttl));
+        rr(b.x + 16, b.y + 88, 150, 8, 4); ctx.fillStyle = COL.white; ctx.fill();
+        if (rem > 0.02) { rr(b.x + 16, b.y + 88, 150 * rem, 8, 4); ctx.fillStyle = COL.teal; ctx.fill(); }
+      }
+      text(finiteTtl ? "local cache, expires when the bar runs out" : "local cache, in the app's memory",
+           b.x + 16, b.y + b.h - 10, 12, false, COL.muted);
+      if (sc.ttlScene && i === 2) text("disconnected", b.x + b.w - 16, b.y + 30, 14, true, COL.red, "right");
+    }
+
+    // invalidation channel
+    if (sc.channel) {
+      rr(690, 8, 16, 426, 6); ctx.fillStyle = COL.indigo; ctx.fill();
+      ctx.save(); ctx.translate(730, 221); ctx.rotate(-Math.PI / 2);
+      text("invalidation channel (pub/sub)", 0, 0, 14, true, COL.indigo, "center");
+      ctx.restore();
+      if (sc.ttlScene) {
+        var y2 = yc(2, n);
+        text("×", 676, y2 + 7, 22, true, COL.red, "center");
+      }
+    }
+
+    // moving dots
+    dotsAt(cur.ev, n, c, st).forEach(function (d) {
+      ctx.beginPath(); ctx.arc(d.x, d.y, d.ring ? 9 : 7, 0, Math.PI * 2);
+      ctx.fillStyle = d.color; ctx.fill();
+      if (d.ring) { ctx.lineWidth = 3; ctx.strokeStyle = COL.dark; ctx.stroke(); }
+    });
+
+    // what customers saw
+    text("What customers saw", 20, 338, 14, true, COL.muted);
+    st.list.slice(-6).forEach(function (a, k) {
+      var x = 20 + k * 48;
+      rr(x, 346, 44, 30, 8); ctx.fillStyle = a.fresh ? COL.teal : COL.amber; ctx.fill();
+      text((n === 1 ? "" : NAMES[a.inst] + " ") + a.v, x + 22, 366, 12, true, COL.white, "center");
+    });
+    text("teal: current price, amber: old price", 20, 398, 12, false, COL.muted);
+
+    // legend
+    var ly = 424;
+    function leg(x, color, ring, label) {
+      ctx.beginPath(); ctx.arc(x, ly - 5, 6, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill();
+      if (ring) { ctx.lineWidth = 3; ctx.strokeStyle = COL.dark; ctx.stroke(); }
+      text(label, x + 12, ly, 12, false, COL.muted);
+    }
+    leg(26, COL.muted, false, "read");
+    leg(82, COL.white, true, "write");
+    if (sc.channel) leg(146, COL.indigo, true, "invalidation message");
+
+    // status line
+    var bn = banner(st, c);
+    text(bn[0], 24, 452, 18, true, bn[1]);
+  }
+
+  // Stale window against tolerance. Spans are illustrative, not measured.
+  function drawWindow(now) {
+    var c = ((now - sceneStart) / 1000) % 11;
+    var X0 = 380, WIN = 300, BCAST = 36;
+    var grow = Math.max(0, Math.min(1, (c - 1) / 2.5));
+    var len = WIN * grow;
+
+    function span(y, length, tolX, label, labelInside) {
+      if (length < 1) return;
+      ctx.save();
+      rr(X0, y, length, 36, 6); ctx.clip();
+      ctx.fillStyle = COL.amber; ctx.fillRect(X0, y, length, 36);
+      if (tolX !== null && length > tolX) { ctx.fillStyle = COL.red; ctx.fillRect(X0 + tolX, y, length - tolX, 36); }
+      ctx.restore();
+      if (label && labelInside && length >= WIN - 1) text(label, X0 + length + 12, y + 23, 13, true, COL.dark);
+      if (label && !labelInside) text(label, X0 + 76, y + 23, 13, true, COL.dark);
+    }
+    function tolerance(x, y0, y1, labelY) {
+      ctx.strokeStyle = COL.dark; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
+      text("can tolerate this much", x, labelY, 12, true, COL.dark, "left");
+    }
+
+    // row cards
+    rr(20, 40, 1160, 170, 16); ctx.fillStyle = COL.card; ctx.fill();
+    rr(20, 222, 1160, 196, 16); ctx.fillStyle = COL.card; ctx.fill();
+    text("Product description", 40, 92, 22, true, COL.dark);
+    text("example: a description or review count", 40, 114, 12, false, COL.muted);
+    text("Price and stock", 40, 292, 22, true, COL.dark);
+    text("example: the price", 40, 314, 12, false, COL.muted);
+
+    // the change marker
+    dashed(X0, 26, X0, 424, COL.indigo);
+    text("data changes", X0, 18, 14, true, COL.indigo, "center");
+
+    // row 1: description, window ends inside the tolerance
+    tolerance(X0 + 460, 62, 114, 56);
+    span(70, len, null, "TTL only", true);
+    if (c >= 3.6) {
+      text("The window ends inside what this data can tolerate", X0 + 14, 150, 18, true, COL.teal);
+      text("A short TTL is enough", X0 + 14, 176, 16, false, COL.dark);
+    }
+
+    // row 2: price, window runs past the tolerance, then a broadcast shrinks it
+    tolerance(X0 + 60, 254, 356, 248);
+    span(262, len, 60, "TTL only", true);
+    if (c >= 3.6) text("The window runs past what this data can tolerate", X0 + 14, 382, 18, true, COL.red);
+    var bg = Math.max(0, Math.min(1, (c - 5) / 0.6));
+    if (bg > 0) span(312, BCAST * bg, 60, null, false);
+    if (c >= 5.6) text("with a broadcast", X0 + 76, 335, 13, true, COL.dark);
+    if (c >= 6.2) text("Broadcast: back inside the tolerance. Keep the TTL as a backstop.", X0 + 14, 408, 16, true, COL.teal);
+
+    // time axis
+    ctx.strokeStyle = COL.muted; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(X0, 440); ctx.lineTo(1140, 440); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(1140, 434); ctx.lineTo(1150, 440); ctx.lineTo(1140, 446); ctx.fillStyle = COL.muted; ctx.fill();
+    text("time", 1160, 445, 13, false, COL.muted);
+  }
+
+  function draw(now) {
+    ctx.clearRect(0, 0, LW, LH);
+    if (SCENES[scene].kind === "window") { drawWindow(now); return; }
+    if (!cur) return;
+    drawSim(now);
+  }
+
+  function frame(real) {
+    var dt = Math.min(0.05, (real - last) / 1000); last = real;
+    T += dt * 1000;
+    draw(T);
+    requestAnimationFrame(frame);
+  }
+
+  document.getElementById("next").onclick = function () { setScene(scene + 1); };
+  document.getElementById("prev").onclick = function () { setScene(scene - 1); };
+  document.getElementById("ttl").oninput = function (e) {
+    ttlVal = +e.target.value;
+    document.getElementById("ttlVal").textContent = ttlVal + " s";
+    buildCur();
+    sceneStart = T;
+  };
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowRight" || e.key === " " || e.key === "Enter" || e.key === "PageDown") { e.preventDefault(); setScene(scene + 1); }
+    else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); setScene(scene - 1); }
+    else if (e.key === "r" || e.key === "R") setScene(0);
+  });
+
+  // #N starts at scene N, #N@S starts S seconds into it (for rehearsal and testing)
+  var m = (location.hash || "").match(/^#(\d+)(?:@(\d+(?:\.\d+)?))?/);
+  setScene(m ? parseInt(m[1], 10) : 0, m && m[2] ? parseFloat(m[2]) : 0);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
