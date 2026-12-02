@@ -98,8 +98,8 @@
       sub: "IPv4 has one way to write an address. IPv6 has several, and they all mean the same address." },
     { kind: "getaddr", eye: "Getting an address", title: "Handed out vs built by the device",
       sub: "IPv4: the router hands out a private address and NAT shares one public address. IPv6: the device builds its own public address from the router's prefix." },
-    { kind: "cast", eye: "Talking to the network", title: "Broadcast vs multicast",
-      sub: "IPv4 can send to every device on the subnet. IPv6 has no broadcast: it sends to a group, and only devices that joined it listen." },
+    { kind: "cast", eye: "Talking to the network", title: "IPv6 drops broadcast",
+      sub: "IPv4 has broadcast and multicast, and uses broadcast for local jobs like DHCP. IPv6 has no broadcast: it uses multicast, so only devices in the group listen." },
     { kind: "table", eye: "Same idea, different syntax", title: "You know the IPv4 version. Here is the IPv6 one.",
       sub: "",
       cols: "1.3fr 1fr 1.3fr",
@@ -117,6 +117,7 @@
       note: " ",
       groups: [
         { name: "Sources used in this talk", items: [
+          ["What is IPv6? (AWS explainer)", "https://aws.amazon.com/what-is/ipv6/"],
           ["IANA IPv4 free pool depleted (ARIN, 3 Feb 2011)", "https://www.arin.net/announcements/2011/20110203.html"],
           ["AWS VPC pricing: public IPv4 charge", "https://aws.amazon.com/vpc/pricing/"],
           ["AWS: charges for public IPv4 begin (Feb 2024)", "https://aws.amazon.com/about-aws/whats-new/2024/02/aws-free-tier-750-hours-free-public-ipv4-addresses/"],
@@ -453,9 +454,9 @@
   // ---- scene: broadcast vs multicast ----------------------------------------
   function drawCast(e) {
     var c = e % 3.2;
-    [{ x: 20, color: COL.teal, title: "IPv4: broadcast", group: [0, 1, 2, 3, 4, 5],
+    [{ x: 20, color: COL.teal, title: "IPv4 broadcast (e.g. DHCP)", group: [0, 1, 2, 3, 4, 5],
        cap: "Every device gets it and has to look at it" },
-     { x: 610, color: COL.indigo, title: "IPv6: multicast", group: [1, 4],
+     { x: 610, color: COL.indigo, title: "IPv6 multicast (no broadcast)", group: [1, 4],
        cap: "Only devices that joined the group listen" }].forEach(function (P) {
       fillBox(P.x, 8, 570, 400, 16, COL.card);
       text(P.title, P.x + 20, 40, 20, true, P.color);
