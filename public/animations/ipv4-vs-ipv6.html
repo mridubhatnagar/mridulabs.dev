@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPv4 vs IPv6</title>
+<style>
+  :root {
+    --bg: #ECF2F7; --card: #DFE9F1; --teal: #0E9C8C; --indigo: #6366F1;
+    --dark: #111827; --muted: #546274; --red: #DC2626; --amber: #D97706;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--dark);
+    font-family: Arial, Helvetica, sans-serif; }
+  #app { max-width: 1280px; margin: 0 auto; padding: 24px 16px 16px; min-height: 100%;
+    display: flex; flex-direction: column; }
+  .eyebrow { color: var(--teal); font-weight: 700; font-size: 16px; letter-spacing: .02em; }
+  h1 { margin: 6px 0 8px; font-size: 38px; line-height: 1.15; }
+  .sub { color: var(--muted); font-size: 20px; line-height: 1.4; min-height: 56px; max-width: 1000px; }
+  canvas { width: 100%; height: auto; display: block; margin-top: 8px; }
+  .bar { display: flex; align-items: center; gap: 16px; margin-top: 12px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 700; font-size: 16px; padding: 10px 18px; border-radius: 10px;
+    border: 0; background: var(--card); color: var(--dark); cursor: pointer; }
+  button.primary { background: var(--teal); color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  .dots { display: flex; gap: 8px; }
+  .dots i { width: 12px; height: 12px; border-radius: 50%; background: var(--card); display: block; }
+  .dots i.on { background: var(--teal); }
+  .grow { flex: 1; }
+  .note { color: var(--muted); font-size: 14px; }
+  #app.titlemode { justify-content: center; padding-bottom: 12vh; }
+  #app.titlemode h1 { font-size: 72px; }
+  #app.titlemode .sub { font-size: 24px; }
+  #app.titlemode canvas, #app.tablemode canvas { display: none; }
+  [hidden] { display: none !important; }
+  #table { margin-top: 20px; }
+  #table .row { display: grid; gap: 24px; align-items: center;
+    padding: 18px 24px; margin-top: 12px; background: var(--card); border-radius: 14px; font-size: 20px; line-height: 1.35; }
+  #table .row.head { background: transparent; padding: 0 24px; margin-top: 0; color: var(--teal);
+    font-size: 14px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  #table .row:not(.head) span:first-child { font-weight: 700; }
+  #table .row:not(.head) span.m { color: var(--muted); }
+  #table code { font-family: "Courier New", Courier, monospace; font-weight: 700; font-size: 21px; }
+  #table .row.head span.v6 { color: var(--indigo); }
+  #table .group { margin-top: 14px; padding: 16px 24px; background: var(--card); border-radius: 14px; }
+  #table .group h2 { margin: 0 0 8px; font-size: 14px; color: var(--teal); letter-spacing: .04em; text-transform: uppercase; }
+  #table .link { display: grid; grid-template-columns: 1fr 1.3fr; gap: 20px; padding: 6px 0; font-size: 17px; line-height: 1.35; }
+  #table .link span { font-weight: 700; }
+  #table .link a { color: var(--indigo); word-break: break-all; font-size: 15px; }
+  @media (max-width: 640px) { #table .link { grid-template-columns: 1fr; gap: 2px; } }
+  #table code.ex { font-size: 15px; color: var(--muted); word-break: break-all; }
+  #table .rule { margin-top: 20px; padding: 0 24px; font-size: 22px; line-height: 1.4; font-weight: 700; }
+  @media (max-width: 640px) {
+    #table .row { grid-template-columns: 1fr !important; gap: 6px; font-size: 17px; }
+    #table .row.head { display: none; }
+    h1 { font-size: 28px; } .sub { font-size: 17px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="eyebrow" id="eyebrow"></div>
+  <h1 id="title"></h1>
+  <div class="sub" id="sub"></div>
+  <canvas id="c" width="1200" height="460"></canvas>
+  <div id="table" hidden></div>
+  <div class="bar">
+    <button id="prev">&larr; Back</button>
+    <button id="next" class="primary">Next &rarr;</button>
+    <div class="dots" id="dots"></div>
+    <div class="grow"></div>
+    <div class="note" id="note"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var COL = { teal: "#0E9C8C", indigo: "#6366F1", dark: "#111827", muted: "#546274",
+              card: "#DFE9F1", bg: "#ECF2F7", red: "#DC2626", amber: "#D97706", white: "#FFFFFF" };
+  var LW = 1200, LH = 460;
+  var MONO = "\"Courier New\", Courier, monospace";
+  var NOTE = "Illustration, not a measurement. Example addresses.";
+
+  var SCENES = [
+    { kind: "title", eye: "Networking", title: "IPv4 vs IPv6",
+      sub: "Same job, different addresses. And what changes for the code you write." },
+    { kind: "why", eye: "Why two versions?", title: "IPv4 ran out of addresses",
+      sub: "IPv4 addresses are 32 bits long, IPv6 addresses are 128 bits. The global IPv4 free pool ran out in 2011.",
+      note: "IANA free pool depletion: ARIN announcement, 3 Feb 2011." },
+    { kind: "aws", beat: 0, eye: "A real example", title: "Four services, four public IPv4 addresses",
+      sub: "Each service ran on its own EC2 instance with an Elastic IP. Public IPv4 is scarce, so AWS bills every address by the hour.",
+      note: "$0.005 per public IPv4 address per hour (AWS VPC pricing). Month = 730 hours." },
+    { kind: "aws", beat: 1, eye: "A real example", title: "Switch to IPv6 only?",
+      sub: "Release the IPv4 addresses and keep IPv6. IPv6 visitors still get in. Visitors on IPv4-only networks have nowhere to go." },
+    { kind: "aws", beat: 2, eye: "A real example", title: "Put Cloudflare Tunnel in front",
+      sub: "cloudflared on each instance dials out to Cloudflare. Cloudflare accepts both kinds of visitors and sends requests back down that open connection." },
+    { kind: "addr", eye: "Format", title: "What an address looks like",
+      sub: "IPv4 has one way to write an address. IPv6 has several, and they all mean the same address." },
+    { kind: "getaddr", eye: "Getting an address", title: "Handed out vs built by the device",
+      sub: "IPv4: the router hands out a private address and NAT shares one public address. IPv6: the device builds its own public address from the router's prefix." },
+    { kind: "cast", eye: "Talking to the network", title: "Broadcast vs multicast",
+      sub: "IPv4 can send to every device on the subnet. IPv6 has no broadcast: it sends to a group, and only devices that joined it listen." },
+    { kind: "table", eye: "Same idea, different syntax", title: "You know the IPv4 version. Here is the IPv6 one.",
+      sub: "",
+      cols: "1.3fr 1fr 1.3fr",
+      head: ["", "IPv4", "IPv6"],
+      rows: [
+        ["This machine (loopback)", "<code>127.0.0.1</code>", "<code>::1</code>"],
+        ["Listen on all interfaces", "<code>0.0.0.0</code>", "<code>::</code>"],
+        ["Address with a port", "<code>127.0.0.1:8080</code>", "<code>[::1]:8080</code>"],
+        ["Max length as text", "15 characters<br><code class=\"ex\">255.255.255.255</code>",
+         "45 characters<br><code class=\"ex\">ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255</code>"]
+      ],
+      rule: "Code written for one spelling often breaks on the other. That is where the bugs come from." },
+    { kind: "links", eye: "Resources", title: "Links",
+      sub: "IPv4 is scarce and costs money. IPv6 is plentiful and already here.",
+      note: " ",
+      groups: [
+        { name: "Sources used in this talk", items: [
+          ["IANA IPv4 free pool depleted (ARIN, 3 Feb 2011)", "https://www.arin.net/announcements/2011/20110203.html"],
+          ["AWS VPC pricing: public IPv4 charge", "https://aws.amazon.com/vpc/pricing/"],
+          ["AWS: charges for public IPv4 begin (Feb 2024)", "https://aws.amazon.com/about-aws/whats-new/2024/02/aws-free-tier-750-hours-free-public-ipv4-addresses/"],
+          ["AWS VPC IP addressing", "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-ip-addressing.html"],
+          ["Cloudflare Tunnel", "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/"]
+        ] }
+      ] }
+  ];
+
+  // ---- drawing helpers ------------------------------------------------------
+  var canvas = document.getElementById("c");
+  var ctx = canvas.getContext("2d");
+  var dpr = Math.max(1, window.devicePixelRatio || 1);
+  canvas.width = LW * dpr; canvas.height = LH * dpr;
+  ctx.scale(dpr, dpr);
+
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function fillBox(x, y, w, h, r, color) { rr(x, y, w, h, r); ctx.fillStyle = color; ctx.fill(); }
+  function text(s, x, y, size, bold, color, align, font) {
+    ctx.font = (bold ? "bold " : "") + size + "px " + (font || "Arial, Helvetica, sans-serif");
+    ctx.fillStyle = color; ctx.textAlign = align || "left"; ctx.textBaseline = "alphabetic";
+    ctx.fillText(s, x, y);
+  }
+  function dashed(x0, y0, x1, y1, color) {
+    ctx.strokeStyle = color || "rgba(84,98,116,0.35)"; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function lerp(a, b, p) { return [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p]; }
+  function clamp(p) { return Math.max(0, Math.min(1, p)); }
+  function dot(pos, color, r) {
+    ctx.beginPath(); ctx.arc(pos[0], pos[1], r || 8, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill();
+  }
+  function cross(x, y, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x - 9, y - 9); ctx.lineTo(x + 9, y + 9);
+    ctx.moveTo(x + 9, y - 9); ctx.lineTo(x - 9, y + 9); ctx.stroke();
+  }
+  function arrowLine(a, b, p, color, width) {
+    if (p <= 0) return;
+    var end = lerp(a, b, p);
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(end[0], end[1]); ctx.stroke();
+    ctx.lineCap = "butt";
+    var ang = Math.atan2(b[1] - a[1], b[0] - a[0]), L = 14;
+    ctx.beginPath();
+    ctx.moveTo(end[0], end[1]);
+    ctx.lineTo(end[0] - L * Math.cos(ang - 0.45), end[1] - L * Math.sin(ang - 0.45));
+    ctx.lineTo(end[0] - L * Math.cos(ang + 0.45), end[1] - L * Math.sin(ang + 0.45));
+    ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+  }
+  function legend(items, y) {
+    var x = 26;
+    items.forEach(function (it) {
+      dot([x, y - 5], it[0], 6);
+      text(it[1], x + 12, y, 13, false, COL.muted);
+      ctx.font = "13px Arial"; x += 12 + ctx.measureText(it[1]).width + 28;
+    });
+  }
+
+  // ---- scene: why two versions ---------------------------------------------
+  function drawWhy(e) {
+    function strip(y, h, bits, color, cellW, label, count) {
+      fillBox(20, y, 1160, h, 16, COL.card);
+      text(label, 40, y + 32, 22, true, color);
+      text(bits + " bits", 120, y + 32, 16, true, COL.dark);
+      if (e > 1.8) text(count, 1160, y + 32, 18, true, COL.dark, "right");
+      var shown = Math.round(bits * clamp(e / 1.6));
+      var perRow = Math.floor(1120 / cellW), gap = 2;
+      for (var i = 0; i < bits; i++) {
+        var r = Math.floor(i / perRow), col = i % perRow;
+        var cx = 40 + col * cellW, cy = y + 46 + r * 22;
+        rr(cx, cy, cellW - gap, 18, 3);
+        ctx.fillStyle = i < shown ? color : COL.white; ctx.fill();
+      }
+    }
+    strip(4, 78, 32, COL.teal, 35, "IPv4", "2^32 = about 4.3 billion addresses");
+    strip(94, 100, 128, COL.indigo, 17.5, "IPv6", "2^128 = about 3.4 × 10^38 addresses");
+
+    // who hands out IPv4 addresses
+    if (e < 2.6) return;
+    var a = clamp((e - 2.6) / 0.6);
+    ctx.save(); ctx.globalAlpha = a;
+    text("Who hands out addresses", 24, 226, 16, true, COL.muted);
+    var Y = 238, H = 176;
+    var IANA = { x: 20, w: 200 }, RIR = { x: 270, w: 440 }, ISP = { x: 760, w: 210 }, YOU = { x: 1020, w: 160 };
+    [IANA, RIR, ISP, YOU].forEach(function (b) { fillBox(b.x, Y, b.w, H, 16, COL.card); });
+    [[IANA, RIR], [RIR, ISP], [ISP, YOU]].forEach(function (p) {
+      arrowLine([p[0].x + p[0].w + 6, Y + H / 2], [p[1].x - 6, Y + H / 2], 1, COL.muted, 3);
+    });
+    text("IANA", IANA.x + 20, Y + 34, 22, true, COL.dark);
+    text("the global pool", IANA.x + 20, Y + 58, 15, false, COL.muted);
+    if (e > 3.6) {
+      fillBox(IANA.x + 20, Y + 84, 160, 30, 8, COL.red);
+      text("EMPTY", IANA.x + 100, Y + 105, 15, true, COL.white, "center");
+      text("since 3 Feb 2011", IANA.x + 20, Y + 140, 15, true, COL.red);
+    }
+    text("5 regional registries", RIR.x + 20, Y + 34, 20, true, COL.dark);
+    [["AFRINIC", "Africa"], ["APNIC", "Asia-Pacific"], ["ARIN", "North America"],
+     ["LACNIC", "Latin America, Caribbean"], ["RIPE NCC", "Europe, Middle East, Central Asia"]].forEach(function (r, k) {
+      text(r[0], RIR.x + 20, Y + 64 + k * 24, 15, true, COL.teal);
+      text(r[1], RIR.x + 120, Y + 64 + k * 24, 15, false, COL.dark);
+    });
+    text("Providers", ISP.x + 20, Y + 34, 20, true, COL.dark);
+    text("ISPs, cloud, companies", ISP.x + 20, Y + 58, 15, false, COL.muted);
+    text("you", YOU.x + 20, Y + 34, 20, true, COL.dark);
+    text("home router,", YOU.x + 20, Y + 58, 15, false, COL.muted);
+    text("EC2 instance", YOU.x + 20, Y + 78, 15, false, COL.muted);
+    if (e > 3.6) text("No new addresses at the top. Since then: share them (NAT) or buy them second-hand.",
+                      24, 444, 18, true, COL.red);
+    ctx.restore();
+  }
+
+  // ---- scene: the AWS story -------------------------------------------------
+  var VIS4 = { x: 20, y: 100, w: 180, h: 80 }, VIS6 = { x: 20, y: 280, w: 180, h: 80 };
+  var CF = { x: 430, y: 150, w: 200, h: 140 };
+  var NI = 3;   // instances on screen: 4 before the move, 3 after (one service was shut down)
+  function inst(i) {
+    return NI === 4 ? { x: 860, y: 4 + 106 * i, w: 320, h: 96 } : { x: 860, y: 20 + 140 * i, w: 320, h: 110 };
+  }
+  function iyc(i) { return inst(i).y + inst(i).h / 2; }
+  var V4P = [200, 140], V6P = [200, 320], CFIN = [CF.x, 220], CFOUT = [CF.x + CF.w, 220];
+
+  function drawAws(e, beat) {
+    NI = beat === 0 ? 4 : 3;
+    var c = e % 3.6, i, k;
+
+    // links
+    if (beat < 2) {
+      for (i = 0; i < NI; i++) {
+        var tgt = [860, iyc(i)], v4end = beat === 1 ? lerp(V4P, tgt, 0.5) : tgt;
+        dashed(V4P[0], V4P[1], v4end[0], v4end[1]); dashed(V6P[0], V6P[1], 860, iyc(i));
+        if (beat === 1) cross(v4end[0], v4end[1], "rgba(220,38,38,0.35)");
+      }
+    } else {
+      dashed(V4P[0], V4P[1], CFIN[0], CFIN[1]); dashed(V6P[0], V6P[1], CFIN[0], CFIN[1]);
+    }
+
+    // visitors
+    fillBox(VIS4.x, VIS4.y, VIS4.w, VIS4.h, 16, COL.card);
+    text("Visitor", VIS4.x + 90, VIS4.y + 36, 18, true, COL.dark, "center");
+    text("IPv4-only network", VIS4.x + 90, VIS4.y + 58, 14, true, COL.teal, "center");
+    fillBox(VIS6.x, VIS6.y, VIS6.w, VIS6.h, 16, COL.card);
+    text("Visitor", VIS6.x + 90, VIS6.y + 36, 18, true, COL.dark, "center");
+    text("has IPv4 + IPv6", VIS6.x + 90, VIS6.y + 58, 14, true, COL.indigo, "center");
+
+    // cloudflare and tunnels
+    var tunnelP = beat === 2 ? clamp(e / 1.6) : 0;
+    if (beat === 2) {
+      fillBox(CF.x, CF.y, CF.w, CF.h, 16, COL.card);
+      text("Cloudflare", CF.x + CF.w / 2, CF.y + 50, 20, true, COL.dark, "center");
+      text("accepts IPv4", CF.x + CF.w / 2, CF.y + 80, 14, true, COL.teal, "center");
+      text("and IPv6", CF.x + CF.w / 2, CF.y + 100, 14, true, COL.indigo, "center");
+      for (i = 0; i < 3; i++) arrowLine([860, iyc(i)], CFOUT, tunnelP, "rgba(99,102,241,0.55)", 6);
+      if (tunnelP >= 1) {
+        ctx.save(); ctx.translate(745, 100); ctx.rotate(-0.5);
+        text("EC2 dials out", 0, 0, 16, true, COL.indigo, "center");
+        ctx.restore();
+      }
+    }
+
+    // instances
+    for (i = 0; i < NI; i++) {
+      var b = inst(i);
+      fillBox(b.x, b.y, b.w, b.h, 16, COL.card);
+      if (beat === 0) {
+        text("Service " + (i + 1) + ": EC2 instance", b.x + 16, b.y + 26, 18, true, COL.dark);
+        fillBox(b.x + 16, b.y + 38, 210, 28, 8, COL.teal);
+        text("Elastic IP (public IPv4)", b.x + 121, b.y + 57, 14, true, COL.white, "center");
+        text("$0.005/hr, about $3.65/month", b.x + 16, b.y + 86, 14, true, COL.amber);
+        continue;
+      }
+      text("Service " + (i + 1) + ": EC2 instance", b.x + 16, b.y + 30, 18, true, COL.dark);
+      {
+        fillBox(b.x + 16, b.y + 46, 110, 30, 8, COL.indigo);
+        text("IPv6 only", b.x + 71, b.y + 66, 14, true, COL.white, "center");
+        if (beat === 2) {
+          fillBox(b.x + 136, b.y + 46, 120, 30, 8, COL.white);
+          text("cloudflared", b.x + 196, b.y + 66, 14, true, COL.indigo, "center", MONO);
+        }
+        text(beat === 1 ? "no public IPv4" : "no public IPv4, no inbound ports", b.x + 16, b.y + 98, 13, false, COL.muted);
+      }
+    }
+
+    // packets: k-th packet starts at 0.45k; even k from the IPv4 visitor, odd from the IPv6 visitor
+    if (beat === 2 && tunnelP < 1) {
+      // only the outbound "dial out" pulses while the tunnels draw
+    } else {
+      for (k = 0; k < 8; k++) {
+        var t = c - k * 0.45, v6 = k % 2 === 1, target = Math.floor(k / 2) % NI;
+        // dot color = protocol of the request. Before the move the site is IPv4 only,
+        // so the dual-stack visitor also connects over IPv4.
+        var from = v6 ? V6P : V4P, color = v6 && beat > 0 ? COL.indigo : COL.teal, to = [860, iyc(target)];
+        if (beat === 0 && t >= 0 && t < 1.1) dot(lerp(from, to, t / 1.1), color);
+        if (beat === 1) {
+          if (v6 && t >= 0 && t < 1.1) dot(lerp(from, to, t / 1.1), color);
+          if (!v6) {
+            var stop = lerp(from, to, 0.5);
+            if (t >= 0 && t < 0.55) dot(lerp(from, to, t / 1.1), color);
+            else if (t >= 0.55 && t < 1.2) cross(stop[0], stop[1], COL.red);
+          }
+        }
+        if (beat === 2 && e > 2) {
+          if (t >= 0 && t < 0.7) dot(lerp(from, CFIN, t / 0.7), color);
+          else if (t >= 0.7 && t < 1.4) dot(lerp(CFOUT, to, (t - 0.7) / 0.7), color);
+        }
+      }
+    }
+    if (beat === 2 && tunnelP < 1) {
+      for (i = 0; i < 3; i++) dot(lerp([860, iyc(i)], CFOUT, tunnelP), COL.indigo, 6);
+    }
+
+    legend([[COL.teal, "request over IPv4"], [COL.indigo, "request over IPv6"]], 424);
+
+    var msg;
+    if (beat === 0) msg = ["4 public IPv4 addresses: $0.02/hr, about $14.60/month, just for the addresses", COL.amber];
+    else if (beat === 1) msg = ["IPv4-only visitors are cut off", COL.red];
+    else msg = tunnelP < 1 ? ["Each instance opens an outbound connection to Cloudflare", COL.indigo]
+                           : ["Both visitors get in. No public IPv4, so no IPv4 address charge", COL.teal];
+    text(msg[0], 24, 456, 18, true, msg[1]);
+  }
+
+  // ---- scene: address format ------------------------------------------------
+  function segs(list, x, y, size) {
+    ctx.font = "bold " + size + "px " + MONO; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    list.forEach(function (s) {
+      ctx.fillStyle = s[1]; ctx.fillText(s[0], x, y); x += ctx.measureText(s[0]).width;
+    });
+  }
+  function drawAddr(e) {
+    var D = COL.dark, A = COL.amber;
+    fillBox(20, 10, 1160, 150, 16, COL.card);
+    text("IPv4", 40, 48, 24, true, COL.teal);
+    segs([["192.0.2.1", D]], 40, 104, 44);
+    text("11000000.00000000.00000010.00000001", 40, 142, 16, false, COL.muted, "left", MONO);
+    text("4 numbers, each 0 to 255", 760, 80, 18, true, D);
+    text("32 bits, one way to write it", 760, 108, 18, false, COL.muted);
+
+    fillBox(20, 180, 1160, 270, 16, COL.card);
+    text("IPv6", 40, 218, 24, true, COL.indigo);
+    text("8 groups of 4 hex digits, 128 bits", 140, 218, 18, false, COL.muted);
+    // steps advance on Next, not on a timer, so the presenter sets the pace
+    var phase = step, line, cap;
+    text("Step " + (phase + 1) + " of " + ADDR_STEPS, 1160, 218, 14, true, COL.muted, "right");
+    if (phase === 0) {
+      line = [["2001:0db8:0000:0000:0000:0000:0000:0001", D]]; cap = "The full form";
+    } else if (phase === 1) {
+      line = [["2001:", D], ["0", A], ["db8:", D], ["000", A], ["0:", D], ["000", A], ["0:", D], ["000", A], ["0:", D],
+              ["000", A], ["0:", D], ["000", A], ["0:", D], ["000", A], ["1", D]];
+      cap = "Rule 1: drop leading zeros in each group";
+    } else if (phase === 2) {
+      line = [["2001:db8:0:0:0:0:0:1", D]]; cap = "Rule 1: drop leading zeros in each group";
+    } else if (phase === 3) {
+      line = [["2001:db8", D], [":0:0:0:0:0:", A], ["1", D]];
+      cap = "Rule 2: one run of zero groups becomes ::";
+    } else {
+      line = [["2001:db8::1", D]]; cap = "The short form";
+    }
+    segs(line, 40, 284, phase === 4 ? 44 : 34);
+    text(cap, 40, 326, 18, true, phase === 1 || phase === 3 ? A : COL.indigo);
+    if (phase === 4) {
+      text("These are all the same address:", 40, 374, 16, true, COL.muted);
+      text("2001:DB8::1     2001:db8:0:0:0:0:0:1     2001:0db8::0001", 40, 410, 22, true, D, "left", MONO);
+    }
+  }
+
+  // ---- scene: getting an address --------------------------------------------
+  var DEV = ["Laptop", "Phone", "TV"];
+  function drawGetaddr(e) {
+    var rows = [
+      { y: 8, color: COL.teal, label: "IPv4", router: "DHCP + NAT",
+        addr: ["192.168.1.10", "192.168.1.11", "192.168.1.12"], addrAt: 2.0,
+        inet: "sees one shared address: 198.51.100.7" },
+      { y: 232, color: COL.indigo, label: "IPv6", router: "advertises a prefix",
+        addr: ["2001:db8:1::a1", "2001:db8:1::b2", "2001:db8:1::c3"], addrAt: 1.2,
+        inet: "sees each device's own address" }
+    ];
+    rows.forEach(function (R, ri) {
+      fillBox(20, R.y, 1160, 212, 16, COL.card);
+      text(R.label, 40, R.y + 30, 20, true, R.color);
+      var RT = { x: 470, y: R.y + 56, w: 230, h: 100 }, IN = { x: 950, y: R.y + 56, w: 210, h: 100 };
+      var rtL = [RT.x, RT.y + 50], rtR = [RT.x + RT.w, RT.y + 50], inL = [IN.x, IN.y + 50];
+      var devs = DEV.map(function (_, j) { return { x: 40, y: R.y + 44 + 54 * j, w: 250, h: 46 }; });
+      devs.forEach(function (d) { dashed(d.x + d.w, d.y + 23, rtL[0], rtL[1]); });
+      dashed(rtR[0], rtR[1], inL[0], inL[1]);
+
+      fillBox(RT.x, RT.y, RT.w, RT.h, 14, COL.white);
+      text("Home router", RT.x + RT.w / 2, RT.y + 40, 18, true, COL.dark, "center");
+      text(R.router, RT.x + RT.w / 2, RT.y + 64, 14, true, R.color, "center");
+      if (ri === 1 && e > 0.2) text("prefix 2001:db8:1::/64", RT.x + RT.w / 2, RT.y + 86, 13, false, COL.muted, "center", MONO);
+      if (ri === 0 && e > 3) text("rewrites the sender address", RT.x + RT.w / 2, RT.y + 86, 13, false, COL.muted, "center");
+      fillBox(IN.x, IN.y, IN.w, IN.h, 14, COL.white);
+      text("Internet", IN.x + IN.w / 2, IN.y + 40, 18, true, COL.dark, "center");
+      if (e > 3) {
+        var words = R.inet.split(": ");
+        text(words[0] + (words[1] ? ":" : ""), IN.x + IN.w / 2, IN.y + 64, 13, false, COL.muted, "center");
+        if (words[1]) text(words[1], IN.x + IN.w / 2, IN.y + 84, 14, true, COL.teal, "center", MONO);
+      }
+
+      devs.forEach(function (d, j) {
+        fillBox(d.x, d.y, d.w, d.h, 10, COL.white);
+        text(DEV[j], d.x + 12, d.y + 20, 15, true, COL.dark);
+        if (e > R.addrAt) {
+          text(R.addr[j], d.x + 12, d.y + 38, 14, true, R.color, "left", MONO);
+          if (ri === 0) text("private", d.x + d.w - 10, d.y + 38, 12, false, COL.muted, "right");
+          else text("built itself", d.x + d.w - 10, d.y + 38, 12, false, COL.muted, "right");
+        } else {
+          text(ri === 0 ? "asking for an address" : "no address yet", d.x + 12, d.y + 38, 12, false, COL.muted);
+        }
+        var dp = [d.x + d.w, d.y + 23];
+        // setup traffic
+        if (ri === 0) {
+          if (e < 1) dot(lerp(dp, rtL, e), COL.muted, 6);
+          else if (e < 2) dot(lerp(rtL, dp, e - 1), R.color, 6);
+        } else if (e < 1.2) dot(lerp(rtL, dp, e / 1.2), R.color, 6);
+        // regular traffic, looping
+        if (e > 2.5) {
+          var t = ((e - 2.5) % 3) - j * 0.5;
+          if (t >= 0 && t < 0.6) dot(lerp(dp, rtL, t / 0.6), R.color, 7);
+          else if (t >= 0.6 && t < 1.2) dot(lerp(rtR, inL, (t - 0.6) / 0.6), R.color, 7);
+        }
+      });
+    });
+  }
+
+  // ---- scene: broadcast vs multicast ----------------------------------------
+  function drawCast(e) {
+    var c = e % 3.2;
+    [{ x: 20, color: COL.teal, title: "IPv4: broadcast", group: [0, 1, 2, 3, 4, 5],
+       cap: "Every device gets it and has to look at it" },
+     { x: 610, color: COL.indigo, title: "IPv6: multicast", group: [1, 4],
+       cap: "Only devices that joined the group listen" }].forEach(function (P) {
+      fillBox(P.x, 8, 570, 400, 16, COL.card);
+      text(P.title, P.x + 20, 40, 20, true, P.color);
+      var S = { x: P.x + 20, y: 180, w: 130, h: 60 }, sp = [S.x + S.w, S.y + 30];
+      fillBox(S.x, S.y, S.w, S.h, 12, COL.white);
+      text("Sender", S.x + S.w / 2, S.y + 36, 16, true, COL.dark, "center");
+      function devBox(j) {
+        return { x: P.x + 250 + (j % 2) * 160, y: 70 + Math.floor(j / 2) * 110, w: 140, h: 70 };
+      }
+      for (var j = 0; j < 6; j++) { var lb = devBox(j); dashed(sp[0], sp[1], lb.x, lb.y + 35); }
+      for (j = 0; j < 6; j++) {
+        var d = devBox(j), dp = [d.x, d.y + 35];
+        var hit = P.group.indexOf(j) >= 0, lit = hit && c >= 1 && c < 2.4;
+        fillBox(d.x, d.y, d.w, d.h, 12, lit ? P.color : COL.white);
+        text("Device " + (j + 1), d.x + d.w / 2, d.y + 32, 15, true, lit ? COL.white : COL.dark, "center");
+        if (P.group.length < 6 && hit) text("in the group", d.x + d.w / 2, d.y + 54, 12, false, lit ? COL.white : P.color, "center");
+        if (hit && c < 1) dot(lerp(sp, dp, c), P.color, 7);
+      }
+      text(P.cap, P.x + 20, 390, 16, true, COL.dark);
+    });
+  }
+
+  // ---- scene control --------------------------------------------------------
+  var scene = 0, T = 0, sceneStart = 0, last = performance.now();
+  var ADDR_STEPS = 5, step = 0;   // click-through steps inside the address-format scene
+
+  function forward() {
+    if (SCENES[scene].kind === "addr" && step < ADDR_STEPS - 1) { step++; return; }
+    setScene(scene + 1);
+  }
+  function backward() {
+    if (SCENES[scene].kind === "addr" && step > 0) { step--; return; }
+    setScene(scene - 1, 0, true);
+  }
+
+  function renderTable(sc) {
+    var el = document.getElementById("table"), h = "";
+    var cls = function (i) { return sc.head[i] === "IPv6" ? ' class="v6"' : ""; };
+    h += '<div class="row head" style="grid-template-columns:' + sc.cols + '">' +
+         sc.head.map(function (x, i) { return "<span" + cls(i) + ">" + x + "</span>"; }).join("") + "</div>";
+    sc.rows.forEach(function (r) {
+      h += '<div class="row" style="grid-template-columns:' + sc.cols + '">' +
+           r.map(function (x, i) { return "<span" + (i > 0 && sc.head[0] === "Layer" ? ' class="m"' : "") + ">" + x + "</span>"; }).join("") + "</div>";
+    });
+    if (sc.rule) h += '<div class="rule">' + sc.rule + "</div>";
+    el.innerHTML = h;
+  }
+
+  function renderLinks(sc) {
+    var h = "";
+    sc.groups.forEach(function (g) {
+      h += '<div class="group"><h2>' + g.name + "</h2>";
+      g.items.forEach(function (it) {
+        h += '<div class="link"><span>' + it[0] + '</span><a href="' + it[1] + '" target="_blank" rel="noopener">' + it[1] + "</a></div>";
+      });
+      h += "</div>";
+    });
+    document.getElementById("table").innerHTML = h;
+  }
+
+  function setScene(p, offset, fromEnd) {
+    scene = Math.max(0, Math.min(SCENES.length - 1, p));
+    var sc = SCENES[scene];
+    step = fromEnd && sc.kind === "addr" ? ADDR_STEPS - 1 : 0;
+    sceneStart = T - (offset || 0) * 1000;
+    document.getElementById("eyebrow").textContent = sc.eye;
+    document.getElementById("title").textContent = sc.title;
+    document.getElementById("sub").textContent = sc.sub;
+    document.getElementById("sub").hidden = !sc.sub;
+    document.getElementById("note").textContent = sc.kind === "title" ? "" : (sc.note || NOTE);
+    document.getElementById("prev").disabled = scene === 0;
+    document.getElementById("next").disabled = scene === SCENES.length - 1;
+    var isTable = sc.kind === "table" || sc.kind === "links";
+    document.getElementById("app").className = sc.kind === "title" ? "titlemode" : (isTable ? "tablemode" : "");
+    document.getElementById("table").hidden = !isTable;
+    if (sc.kind === "table") renderTable(sc);
+    if (sc.kind === "links") renderLinks(sc);
+    var d = document.getElementById("dots");
+    d.innerHTML = "";
+    SCENES.forEach(function (_, i) {
+      var el = document.createElement("i");
+      if (i <= scene) el.className = "on";
+      d.appendChild(el);
+    });
+  }
+
+  function draw(now) {
+    ctx.clearRect(0, 0, LW, LH);
+    var sc = SCENES[scene], e = (now - sceneStart) / 1000;
+    if (sc.kind === "why") drawWhy(e);
+    else if (sc.kind === "aws") drawAws(e, sc.beat);
+    else if (sc.kind === "addr") drawAddr(e);
+    else if (sc.kind === "getaddr") drawGetaddr(e);
+    else if (sc.kind === "cast") drawCast(e);
+  }
+
+  function frame(real) {
+    var dt = Math.min(0.05, (real - last) / 1000); last = real;
+    T += dt * 1000;
+    draw(T);
+    requestAnimationFrame(frame);
+  }
+
+  document.getElementById("next").onclick = forward;
+  document.getElementById("prev").onclick = backward;
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowRight" || e.key === " " || e.key === "Enter" || e.key === "PageDown") { e.preventDefault(); forward(); }
+    else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); backward(); }
+    else if (e.key === "r" || e.key === "R") setScene(0);
+  });
+
+  // #N starts at scene N, #N@S starts S seconds into it (for rehearsal and testing)
+  var m = (location.hash || "").match(/^#(\d+)(?:@(\d+(?:\.\d+)?))?/);
+  setScene(m ? parseInt(m[1], 10) : 0, m && m[2] ? parseFloat(m[2]) : 0);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
